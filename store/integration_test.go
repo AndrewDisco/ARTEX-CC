@@ -3,9 +3,11 @@ package store
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
@@ -1176,19 +1178,128 @@ func TestListCoverageGaps(t *testing.T) {
 	s := testDB(t)
 	ctx := context.Background()
 	taskID, expID := testEngagement(t, s, "coverage-gaps")
-
-	_, _ = s.InsertAsset(ctx, taskID, tools.AssetInput{
-		Type:   "service",
-		URL:    fmt.Sprintf("https://gaps-test-%d.com/api", os.Getpid()),
-		Domain: fmt.Sprintf("gaps-test-%d.com", os.Getpid()),
-	})
+	services := tools.CoverageGapLimit + 5
+	for i := range services {
+		if _, err := s.InsertAsset(ctx, taskID, tools.AssetInput{Type: "service", URL: fmt.Sprintf("https://gaps-%d-%d.example/", taskID, i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.InsertAsset(ctx, taskID, tools.AssetInput{Type: "ip", IP: "198.51.100.77"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Exec(`INSERT INTO exploration_nodes (exploration_id, kind, state) SELECT $1, 'intent', 'open' FROM generate_series(1, $2)`, expID, tools.CoverageGapLimit); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddGoals(ctx, expID, []tools.GoalInput{{Text: "gap goal"}}, false); err != nil {
+		t.Fatal(err)
+	}
 
 	gaps, err := s.ListCoverageGaps(ctx, taskID, expID)
 	if err != nil {
-		t.Fatalf("ListCoverageGaps: %v", err)
+		t.Fatal(err)
 	}
-	if gaps == nil {
-		t.Fatal("ListCoverageGaps returned nil")
+	if want := (tools.CoverageGapTotals{UntargetedAssets: services + 1, UnresolvedIntents: tools.CoverageGapLimit, UnprovenGoals: 1, UnenrichedServices: services}); gaps.Totals != want {
+		t.Errorf("totals = %+v, want %+v", gaps.Totals, want)
+	}
+	for name, n := range map[string][2]int{
+		"untargeted assets":   {len(gaps.UntargetedAssets), tools.CoverageGapLimit},
+		"unresolved intents":  {len(gaps.UnresolvedIntents), tools.CoverageGapLimit},
+		"unproven goals":      {len(gaps.UnprovenGoals), 1},
+		"unenriched services": {len(gaps.UnenrichedServices), tools.CoverageGapLimit},
+	} {
+		if n[0] != n[1] {
+			t.Errorf("%d %s listed, want %d", n[0], name, n[1])
+		}
+	}
+
+	raw, err := json.Marshal(gaps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf(`{"totals":{"untargeted_assets":%d,"unresolved_intents":%d,"unproven_goals":1,"unenriched_services":%d},"untargeted_assets":[`, services+1, tools.CoverageGapLimit, services); !strings.HasPrefix(string(raw), want) {
+		t.Errorf("JSON starts %.200s, want %s", raw, want)
+	}
+
+	empty, emptyExp := testEngagement(t, s, "coverage-gaps-empty")
+	gaps, err = s.ListCoverageGaps(ctx, empty, emptyExp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gaps.Totals != (tools.CoverageGapTotals{}) || gaps.UntargetedAssets == nil || gaps.UnprovenGoals == nil {
+		t.Errorf("gaps of an empty engagement = %+v, want zero totals and empty lists", gaps)
+	}
+}
+
+// Which nodes take an entry off each list, and in what order the rest come.
+func TestCoverageGapConditions(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	taskID, expID := testEngagement(t, s, "coverage-gap-conditions")
+	var assets []int64
+	for _, name := range []string{"free", "intent", "fact", "finding"} {
+		id, err := s.InsertAsset(ctx, taskID, tools.AssetInput{Type: "service", URL: fmt.Sprintf("https://%s-%d.example/", name, taskID)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assets = append(assets, id)
+	}
+	node := func(kind, state string, priority int, asset int64) int64 {
+		t.Helper()
+		var id int64
+		if err := s.QueryRow(`INSERT INTO exploration_nodes (exploration_id, kind, state, priority) VALUES ($1, $2, $3, $4) RETURNING id`, expID, kind, state, priority).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		if asset > 0 {
+			if _, err := s.Exec(`INSERT INTO exploration_anchors (node_id, asset_id) VALUES ($1, $2)`, id, asset); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return id
+	}
+	edge := func(src, dst int64, rel string) {
+		t.Helper()
+		if _, err := s.Exec(`INSERT INTO exploration_edges (exploration_id, src_id, dst_id, rel) VALUES ($1, $2, $3, $4)`, expID, src, dst, rel); err != nil {
+			t.Fatal(err)
+		}
+	}
+	low := node("intent", "open", 1, assets[1])
+	high := node("intent", "running", 9, 0)
+	node("intent", "done", 5, 0)
+	yielding := node("intent", "open", 5, 0)
+	fact := node("fact", "confirmed", 0, assets[2])
+	edge(yielding, fact, "yields")
+	node("finding", "confirmed", 0, assets[3])
+	unproven := node("goal", "open", 0, 0)
+	edge(fact, node("goal", "met", 0, 0), "proves")
+	reopened := node("goal", "open", 0, 0)
+	edge(fact, reopened, "proves")
+
+	gaps, err := s.ListCoverageGaps(ctx, taskID, expID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assetIDs := func(list []tools.Asset) (ids []int64) {
+		for _, a := range list {
+			ids = append(ids, a.ID)
+		}
+		return ids
+	}
+	nodeIDs := func(list []tools.Node) (ids []int64) {
+		for _, n := range list {
+			ids = append(ids, n.ID)
+		}
+		return ids
+	}
+	for name, ids := range map[string][2][]int64{
+		"untargeted assets":   {assetIDs(gaps.UntargetedAssets), {assets[0], assets[2], assets[3]}},
+		"unresolved intents":  {nodeIDs(gaps.UnresolvedIntents), {high, low}},
+		"unproven goals":      {nodeIDs(gaps.UnprovenGoals), {unproven, reopened}},
+		"unenriched services": {assetIDs(gaps.UnenrichedServices), {assets[0], assets[1], assets[3]}},
+	} {
+		if !slices.Equal(ids[0], ids[1]) {
+			t.Errorf("%s = %v, want %v", name, ids[0], ids[1])
+		}
 	}
 }
 
