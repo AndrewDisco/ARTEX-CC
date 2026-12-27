@@ -480,25 +480,42 @@ func (r *Runner) DecideWrapup(ctx context.Context, decision string) (*tools.Wrap
 		return nil, err
 	}
 	for _, c := range convs {
-		if c.Status != ChatStatusHeld {
-			continue
-		}
-		w.mu.Lock()
-		w.messaged[c.ID] = true
-		w.mu.Unlock()
-		send, emit := text, true
-		if c.HeldMessage != "" && decision == WrapupDecisionProceed {
-			send, emit = c.HeldMessage, false
-		}
-		if _, err := r.store.Update(c.ID, func(c *Conversation) { c.HeldMessage = "" }); err != nil {
-			slog.Warn("clearing a held message", "conversation", c.ID, "err", err)
-		}
-		if err := r.resumeWith(ctx, &c, send, emit); err != nil {
-			slog.Warn("resuming a held conversation", "conversation", c.ID, "err", err)
-			r.forceIdle(c.ID)
+		if c.Status == ChatStatusHeld {
+			r.resumeHeld(c.ID, text, decision == WrapupDecisionProceed)
 		}
 	}
 	return state, nil
+}
+
+// resumeHeld sends a held conversation text, or, with keepMessage, the
+// message it held when it has one.
+func (r *Runner) resumeHeld(id, text string, keepMessage bool) {
+	ctx, unlock := r.lockSend(id)
+	defer unlock()
+	c, err := r.store.Get(id)
+	if err != nil || c.Status != ChatStatusHeld {
+		return
+	}
+	w := r.wrapup
+	w.mu.Lock()
+	w.messaged[id] = true
+	w.mu.Unlock()
+	send, emit := text, true
+	if c.HeldMessage != "" && keepMessage {
+		send, emit = c.HeldMessage, false
+	}
+	if _, err := r.store.Update(id, func(c *Conversation) { c.HeldMessage = "" }); err != nil {
+		slog.Warn("clearing a held message", "conversation", id, "err", err)
+	}
+	if err := r.resumeWith(ctx, c, send, emit); err != nil {
+		slog.Warn("resuming a held conversation", "conversation", id, "err", err)
+		r.forceIdle(id)
+		msg := fmt.Sprintf("Could not resume the conversation: %v.", err)
+		if !emit && !errors.Is(err, errSendTimeout) {
+			msg += " Claude did not get your last message; send it again."
+		}
+		r.emit(id, ChatEvent{Kind: ChatKindError, IsError: true, Text: msg})
+	}
 }
 
 // chatSpend is the runner's spend over every conversation in the store.
@@ -802,7 +819,7 @@ func (r *Runner) checkWrapup(ctx context.Context) {
 	}
 	r.actOnWrapup(state, s)
 	if s.Resume && !r.shuttingDown.Load() {
-		r.resumeLimited(ctx, state)
+		r.resumeLimited(state)
 	}
 }
 
@@ -833,7 +850,7 @@ func (r *Runner) CancelResume(id string) {
 // resumeLimited resumes each limited conversation whose reset has passed,
 // unless the engagement is at hard. A failed resume is retried with
 // backoff.
-func (r *Runner) resumeLimited(ctx context.Context, state *tools.Wrapup) {
+func (r *Runner) resumeLimited(state *tools.Wrapup) {
 	w := r.wrapup
 	if state.Level == tools.WrapupHard {
 		return
@@ -849,36 +866,51 @@ func (r *Runner) resumeLimited(ctx context.Context, state *tools.Wrapup) {
 	w.mu.Unlock()
 	slices.Sort(due)
 	for _, id := range due {
-		c, err := r.store.Get(id)
-		if err != nil || c.Status != ChatStatusLimited {
-			r.CancelResume(id)
+		// An operator's send in progress cancels the resume, or fails and
+		// leaves it for the next check.
+		g, stopped := r.sendGate(id)
+		if !g.TryLock() {
 			continue
 		}
-		if err := r.resumeWith(ctx, c, resumeMessage, true); err != nil {
-			w.mu.Lock()
-			w.retries[id]++
-			n := w.retries[id]
-			w.mu.Unlock()
-			slog.Warn("resuming a limited conversation", "conversation", id, "err", err, "retry_in", resumeBackoff(n))
-			continue
-		}
-		r.CancelResume(id)
-		slog.Info("resumed a limited conversation", "conversation", id)
+		r.resumeOneLimited(stopped, id)
+		g.Unlock()
 	}
 }
 
+func (r *Runner) resumeOneLimited(ctx context.Context, id string) {
+	c, err := r.store.Get(id)
+	if err != nil || c.Status != ChatStatusLimited {
+		r.CancelResume(id)
+		return
+	}
+	if err := r.resumeWith(ctx, c, resumeMessage, true); err != nil {
+		w := r.wrapup
+		w.mu.Lock()
+		w.retries[id]++
+		n := w.retries[id]
+		w.mu.Unlock()
+		slog.Warn("resuming a limited conversation", "conversation", id, "err", err, "retry_in", resumeBackoff(n))
+		return
+	}
+	r.CancelResume(id)
+	slog.Info("resumed a limited conversation", "conversation", id)
+}
+
 // resumeWith starts the conversation if needed and sends text, adding it to
-// the transcript unless it is already there.
+// the transcript unless it is already there. The caller holds the
+// conversation's send lock.
 func (r *Runner) resumeWith(ctx context.Context, c *Conversation, text string, emit bool) error {
-	if !r.Running(c.ID) {
-		if err := r.Start(ctx, c.ID, c.Model, c.Agent, c.SystemPrompt); err != nil {
-			return err
-		}
+	if err := r.Start(ctx, c.ID, c.Model, c.Agent, c.SystemPrompt); err != nil {
+		return err
 	}
 	if emit {
 		r.emit(c.ID, ChatEvent{Kind: ChatKindUser, Text: text})
 	}
-	return r.sendBounded(c.ID, text)
+	err := r.sendBounded(c.ID, text)
+	if err != nil && emit && !errors.Is(err, errSendTimeout) {
+		r.undelivered(c.ID, err)
+	}
+	return err
 }
 
 const shutdownReason = "the web UI is shutting down"

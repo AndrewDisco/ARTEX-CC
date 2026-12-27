@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
-import { HealthBar, healthSignals, resetTime } from '../HealthBar'
+import { HealthBar, fallbackSummary, healthSignals, resetTime } from '../HealthBar'
 import { Transcript } from '../Transcript'
 import type { ChatEvent, ChatHealth } from '../../../lib/chat-types'
 
@@ -96,6 +96,22 @@ describe('healthSignals', () => {
     expect(labels).toEqual(['Near usage limit (91%)', 'Retrying (2)', 'Refused: cyber', 'Stopped: model_error x3'])
   })
 
+  it('shows the background tasks an idle conversation still runs', () => {
+    expect(healthSignals('idle', { background_tasks: 2 }).map(s => s.label)).toEqual(['2 background tasks'])
+    expect(healthSignals('idle', { background_tasks: 1 }).map(s => s.label)).toEqual(['1 background task'])
+    expect(healthSignals('running', { background_tasks: 2 })).toEqual([])
+  })
+
+  it('names the choices after a refusal instead of an API error', () => {
+    const [badge, ...rest] = healthSignals('idle', { refusal: 'cyber', terminal_reason: 'api_error', error_results: 1 })
+    expect(rest).toEqual([])
+    expect(badge.label).toBe('Refused: cyber')
+    expect(badge.title).toContain('Pick another model below')
+    expect(badge.title).toContain('Start a new conversation')
+    expect(badge.title).toContain('Cyber Verification Program')
+    expect(healthSignals('idle', { refusal: 'bio' })[0].title).not.toContain('Cyber Verification')
+  })
+
   it('shows a safeguard fallback without a requested model and hides the duplicate model badge', () => {
     const fallback = {
       original_model: 'claude-opus-5-5',
@@ -109,7 +125,9 @@ describe('healthSignals', () => {
       {
         label: 'Fallback: opus-4-8 (cyber)',
         variant: 'high',
-        title: 'Safeguards moved this conversation from claude-opus-5-5 to claude-opus-4-8 (cyber)\n\nOpus 4.8 is answering instead.',
+        title: expect.stringMatching(
+          /^Safeguards moved this conversation from claude-opus-5-5 to claude-opus-4-8 \(cyber\)\n\nOpus 4\.8 is answering instead\.\n\nTo go back to claude-opus-5-5, keep it picked, end Claude's process/,
+        ),
       },
     ])
     const requested = healthSignals('idle', {
@@ -124,6 +142,13 @@ describe('healthSignals', () => {
     const badge = screen.getByText('Fallback: opus-4-8 (cyber)')
     expect(badge).not.toHaveClass('hidden')
     expect(badge.getAttribute('title')).toContain('Opus 4.8 is answering instead.')
+  })
+
+  it('words a subagent-only fallback as the subagent\'s', () => {
+    const fb = { original_model: 'claude-opus-5-5', fallback_model: 'claude-opus-4-8', category: 'cyber', scope: 'local' }
+    expect(fallbackSummary(fb)).toBe(
+      "Safeguards moved a subagent's request from claude-opus-5-5 to claude-opus-4-8 (cyber). The conversation stays on its own model",
+    )
   })
 
   it('shows no model badge when no model was requested', () => {
@@ -171,6 +196,39 @@ describe('Transcript notices', () => {
       screen.getByText('Safeguards moved this conversation from claude-opus-5-5 to claude-opus-4-8 (cyber)'),
     ).toBeInTheDocument()
     expect(screen.getByText('Opus 4.8 is answering instead.')).toBeInTheDocument()
+  })
+
+  it('explains a refusal no other model answered and how its turn ended', () => {
+    const time = '2100-01-01T00:00:00Z'
+    render(
+      <Transcript
+        events={[
+          { seq: 1, kind: 'user', text: 'go', time },
+          { seq: 2, kind: 'refusal', refusal: { model: 'claude-opus-5-5', category: 'cyber' }, time },
+          { seq: 3, kind: 'result', is_error: true, stop_reason: 'refusal', time },
+        ]}
+      />,
+      { wrapper },
+    )
+    expect(screen.getByText('claude-opus-5-5 declined this request (cyber), and no other model answered it.')).toBeInTheDocument()
+    expect(screen.getByText(/Pick another model below/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /Cyber Verification Program/ })).toHaveAttribute('href', expect.stringContaining('support.claude.com'))
+    expect(screen.getByText(/^Turn refused at/)).toBeInTheDocument()
+  })
+
+  it('marks a message a later one replaced and keeps both', () => {
+    render(
+      <Transcript
+        events={[
+          { seq: 1, kind: 'text', text: 'Partial answer', message_id: 'm1', time: '2100-01-01T00:00:00Z' },
+          { seq: 2, kind: 'text', text: 'Full answer', message_id: 'm2', supersedes: ['m1'], time: '2100-01-01T00:00:00Z' },
+        ]}
+      />,
+      { wrapper },
+    )
+    expect(screen.getByText('Partial answer')).toBeInTheDocument()
+    expect(screen.getByText('Full answer')).toBeInTheDocument()
+    expect(screen.getAllByText(/^Withdrawn:/)).toHaveLength(1)
   })
 
   it('keeps only the latest retry of a turn and is not a live region', () => {

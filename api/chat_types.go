@@ -30,6 +30,9 @@ const (
 	// ChatKindModelFallback marks where Claude Code's safeguards moved the
 	// session to another model.
 	ChatKindModelFallback = "model_fallback"
+	// ChatKindRefusal marks a request the model declined and no other model
+	// answered.
+	ChatKindRefusal = "refusal"
 )
 
 type Conversation struct {
@@ -47,8 +50,11 @@ type Conversation struct {
 	// HeldMessage is what the operator sent while the conversation was
 	// held over a wrap-up threshold, sent once they proceed.
 	HeldMessage string `json:"held_message,omitempty"`
-	CreatedAt   string `json:"created_at"`
-	UpdatedAt   string `json:"updated_at"`
+	// ProcessRunning says the conversation has a claude process, also between
+	// turns. Only responses carry it.
+	ProcessRunning bool   `json:"process_running,omitempty"`
+	CreatedAt      string `json:"created_at"`
+	UpdatedAt      string `json:"updated_at"`
 }
 
 // ChatHealth holds the degraded-agent signals the runner reads from
@@ -58,29 +64,41 @@ type ChatHealth struct {
 	Model          string         `json:"model,omitempty"`
 	ModelMismatch  bool           `json:"model_mismatch,omitempty"`
 	RateLimit      *ChatRateLimit `json:"rate_limit,omitempty"`
-	APIRetries     int            `json:"api_retries,omitempty"`
-	LastRetryError string         `json:"last_retry_error,omitempty"`
-	TerminalReason string         `json:"terminal_reason,omitempty"`
-	APIError       string         `json:"api_error,omitempty"`
-	ErrorResults   int            `json:"error_results,omitempty"`
+	// BackgroundTasks is how many background commands and subagents the
+	// process still runs; they end with it.
+	BackgroundTasks int    `json:"background_tasks,omitempty"`
+	APIRetries      int    `json:"api_retries,omitempty"`
+	LastRetryError  string `json:"last_retry_error,omitempty"`
+	TerminalReason  string `json:"terminal_reason,omitempty"`
+	APIError        string `json:"api_error,omitempty"`
+	ErrorResults    int    `json:"error_results,omitempty"`
 	// AuthFailed says the last turn failed because claude had no credential
 	// or Anthropic rejected it.
-	AuthFailed bool   `json:"auth_failed,omitempty"`
-	Refusal    string `json:"refusal,omitempty"`
+	AuthFailed bool `json:"auth_failed,omitempty"`
+	// Refusal is the category of the refusal in the current or last turn,
+	// not of a subagent's.
+	Refusal string `json:"refusal,omitempty"`
 	// Fallback stays until a top-level message comes from a model other than
-	// the fallback one: a clean result does not end it, since the session
-	// keeps answering on the fallback model.
+	// the fallback one, or the operator picks the fallback one: a clean result
+	// does not end it, since the session keeps answering on the fallback model.
 	Fallback *ChatModelFallback `json:"fallback,omitempty"`
 }
 
 // ChatModelFallback is a model_refusal_fallback event: Claude Code withdrew
-// a response its safeguards flagged and moved to another model.
+// a response its safeguards flagged and moved to another model. Scope is
+// "local" when only a subagent's or side request's answer came from it.
 type ChatModelFallback struct {
 	OriginalModel string `json:"original_model"`
 	FallbackModel string `json:"fallback_model"`
 	Category      string `json:"category,omitempty"`
 	Scope         string `json:"scope,omitempty"`
 	Reason        string `json:"reason,omitempty"`
+}
+
+// ChatRefusal is a model_refusal_no_fallback event.
+type ChatRefusal struct {
+	Model    string `json:"model"`
+	Category string `json:"category"`
 }
 
 type ChatRateLimit struct {
@@ -158,8 +176,14 @@ type ChatEvent struct {
 	Usage    *ChatUsage      `json:"usage,omitempty"`
 
 	ParentToolUseID string `json:"parent_tool_use_id,omitempty"`
+	// MessageID is Claude Code's id of the message the event comes from, and
+	// Supersedes the ids of earlier messages that message replaces, as when
+	// another model answers a refused request.
+	MessageID  string   `json:"message_id,omitempty"`
+	Supersedes []string `json:"supersedes,omitempty"`
 
 	RateLimit      *ChatRateLimit `json:"rate_limit,omitempty"`
+	StopReason     string         `json:"stop_reason,omitempty"`
 	TerminalReason string         `json:"terminal_reason,omitempty"`
 	APIError       string         `json:"api_error,omitempty"`
 	APIErrorStatus int            `json:"api_error_status,omitempty"`
@@ -168,6 +192,7 @@ type ChatEvent struct {
 	Wrapup   *ChatWrapupHold    `json:"wrapup,omitempty"`
 	Approval *ChatApproval      `json:"approval,omitempty"`
 	Fallback *ChatModelFallback `json:"fallback,omitempty"`
+	Refusal  *ChatRefusal       `json:"refusal,omitempty"`
 
 	Time string `json:"time"`
 }

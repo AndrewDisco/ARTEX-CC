@@ -59,6 +59,9 @@ func (a *API) handleListConversations(w http.ResponseWriter, r *http.Request) {
 		writeChatError(w, err)
 		return
 	}
+	for i := range convs {
+		convs[i].ProcessRunning = a.runner != nil && a.runner.Running(convs[i].ID)
+	}
 	writeJSON(w, http.StatusOK, convs)
 }
 
@@ -96,6 +99,7 @@ func (a *API) handleGetConversation(w http.ResponseWriter, r *http.Request) {
 		writeChatError(w, err)
 		return
 	}
+	c.ProcessRunning = a.runner != nil && a.runner.Running(c.ID)
 	writeJSON(w, http.StatusOK, c)
 }
 
@@ -236,26 +240,38 @@ func (a *API) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "claude binary not found")
 		return
 	}
-	if rr, ok := a.runner.(*Runner); ok {
+	rr, _ := a.runner.(*Runner)
+	ctx := r.Context()
+	if rr != nil {
+		stopped, unlock := rr.lockSend(id)
+		defer unlock()
+		ctx = stopped
 		rr.CancelResume(id)
-	}
-	if !a.runner.Running(id) {
-		if err := a.runner.Start(r.Context(), id, conv.Model, conv.Agent, conv.SystemPrompt); err != nil {
-			if errors.Is(err, ErrRunnerAtCapacity) {
-				writeError(w, http.StatusTooManyRequests, err.Error())
-				return
-			}
-			if errors.Is(err, ErrShuttingDown) {
-				writeError(w, http.StatusServiceUnavailable, err.Error())
-				return
-			}
-			if errors.Is(err, ErrClaudeAccountNotFound) {
-				writeError(w, http.StatusConflict, err.Error())
-				return
-			}
+		// An earlier send may have held the lock while the model changed.
+		if conv, err = a.chat.Get(id); err != nil {
 			writeChatError(w, err)
 			return
 		}
+	}
+	if err := a.runner.Start(ctx, id, conv.Model, conv.Agent, conv.SystemPrompt); err != nil {
+		if errors.Is(err, ErrRunnerAtCapacity) {
+			writeError(w, http.StatusTooManyRequests, err.Error())
+			return
+		}
+		if errors.Is(err, ErrShuttingDown) {
+			writeError(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
+		if errors.Is(err, ErrClaudeAccountNotFound) || errors.Is(err, errSendStopped) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeChatError(w, err)
+		return
+	}
+	if rr != nil && ctx.Err() != nil {
+		writeError(w, http.StatusConflict, errSendStopped.Error())
+		return
 	}
 	if conv.Title == "New conversation" {
 		title := strings.TrimSpace(req.Message)
@@ -274,12 +290,19 @@ func (a *API) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 	if payload, err := json.Marshal(ev); err == nil {
 		a.hub.Publish(chatTopic(id), payload)
 	}
-	if rr, ok := a.runner.(*Runner); ok && rr.HoldBeforeSend(r.Context(), id, req.Message) {
+	if rr != nil && rr.HoldBeforeSend(r.Context(), id, req.Message) {
 		writeJSON(w, http.StatusAccepted, ev)
 		return
 	}
 	if err := a.runner.Send(id, req.Message); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		status := http.StatusInternalServerError
+		if rr != nil {
+			if ctx.Err() != nil {
+				status, err = http.StatusConflict, errSendStopped
+			}
+			rr.undelivered(id, err)
+		}
+		writeError(w, status, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusAccepted, ev)

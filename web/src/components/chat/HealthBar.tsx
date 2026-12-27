@@ -1,6 +1,7 @@
 import { Info } from 'lucide-react'
 import type { ChatHealth, ChatModelFallback, ChatRateLimit, ConversationStatus } from '../../lib/chat-types'
 import { cn } from '../../lib/utils'
+import { refusalText } from './refusal'
 import { Badge, type BadgeVariant } from '../ui/badge'
 import { Button } from '../ui/button'
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '../ui/popover'
@@ -78,6 +79,9 @@ interface Signal {
 
 export function fallbackSummary(fb: ChatModelFallback) {
   const category = fb.category ? ` (${fb.category})` : ''
+  if (fb.scope === 'local') {
+    return `Safeguards moved a subagent's request from ${fb.original_model} to ${fb.fallback_model}${category}. The conversation stays on its own model`
+  }
   return `Safeguards moved this conversation from ${fb.original_model} to ${fb.fallback_model}${category}`
 }
 
@@ -98,7 +102,15 @@ export function healthSignals(status: ConversationStatus | null, health?: ChatHe
     out.push({ label: `Retrying (${health.api_retries})`, variant: 'medium', title: health.last_retry_error })
   }
   if (health.refusal) {
-    out.push({ label: `Refused: ${health.refusal}`, variant: 'high' })
+    out.push({ label: `Refused: ${health.refusal}`, variant: 'high', title: refusalText(health.refusal) })
+  }
+  if (health.background_tasks && status === 'idle') {
+    const n = health.background_tasks
+    out.push({
+      label: `${n} background ${n === 1 ? 'task' : 'tasks'}`,
+      variant: 'default',
+      title: "Still running. They end with Claude's process: when you end it, or when a message restarts it on another model.",
+    })
   }
   const fb = health.fallback
   if (fb) {
@@ -106,10 +118,18 @@ export function healthSignals(status: ConversationStatus | null, health?: ChatHe
     out.push({
       label: `Fallback: ${fb.fallback_model.replace(/^claude-/, '')}${category}`,
       variant: 'high',
-      title: [fallbackSummary(fb), fb.reason].filter(Boolean).join('\n\n'),
+      title: [
+        fallbackSummary(fb),
+        fb.reason,
+        `To go back to ${fb.original_model}, keep it picked, end Claude's process with the power button above once the turn is over, and send a message. Claude Code may fall back again while the flagged request is in this conversation.`,
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
     })
   }
-  if (health.terminal_reason && status !== 'limited') {
+  // A refused turn also ends as an API error, which would read as an outage.
+  const refused = health.refusal && health.terminal_reason === 'api_error'
+  if (health.terminal_reason && status !== 'limited' && !refused) {
     const repeated = (health.error_results ?? 0) > 1 ? ` x${health.error_results}` : ''
     out.push({ label: `Stopped: ${health.terminal_reason}${repeated}`, variant: 'critical', title: health.api_error })
   }

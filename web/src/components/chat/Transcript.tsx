@@ -6,6 +6,7 @@ import { cn } from '../../lib/utils'
 import { Button } from '../ui/button'
 import { Skeleton } from '../ui/skeleton'
 import { fallbackSummary, resetTime } from './HealthBar'
+import { REFUSAL_CHOICES, REFUSAL_NEXT, accessProgram, refusalSummary } from './refusal'
 import { ScrollArea } from '../ui/scroll-area'
 import { MarkdownBody } from './MarkdownBody'
 import { WrapupHoldCard } from './WrapupPrompt'
@@ -70,11 +71,12 @@ function clock(time: string) {
 
 function TurnEnd({ event }: { event: ChatEvent }) {
   const ms = event.usage?.duration_ms
+  const outcome = event.stop_reason === 'refusal' ? 'Turn refused' : event.is_error ? 'Turn failed' : 'Turn finished'
   return (
     <div className="flex items-center gap-2 py-1 text-xs text-muted-foreground" title={new Date(event.time).toLocaleString()}>
       <span className="h-px flex-1 bg-border" />
       <span>
-        {event.is_error ? 'Turn failed' : 'Turn finished'} at {clock(event.time)}
+        {outcome} at {clock(event.time)}
         {ms ? `, took ${formatDuration(ms)}` : ''}
       </span>
       <span className="h-px flex-1 bg-border" />
@@ -221,6 +223,28 @@ const EventRow = memo(function EventRow({ event, result, toolState, holdActive }
       </Notice>
     )
   }
+  if (event.kind === 'refusal' && event.refusal) {
+    const program = accessProgram(event.refusal.category)
+    return (
+      <Notice>
+        <p className="font-medium">{refusalSummary(event.refusal.category, event.refusal.model)}</p>
+        {event.text && <p className="mt-0.5 whitespace-pre-wrap">{event.text}</p>}
+        <p className="mt-0.5">{REFUSAL_NEXT}</p>
+        <ul className="list-disc pl-4">
+          {REFUSAL_CHOICES.map(c => (
+            <li key={c}>{c}</li>
+          ))}
+          {program && (
+            <li>
+              <a href={program.url} target="_blank" rel="noreferrer" className="underline underline-offset-4">
+                {program.label}
+              </a>
+            </li>
+          )}
+        </ul>
+      </Notice>
+    )
+  }
   if (event.kind === 'approval' && event.approval) return <ApprovalCard approval={event.approval} time={event.time} />
   if (event.kind === 'wrapup_hold' && event.wrapup) return <WrapupHoldCard hold={event.wrapup} active={holdActive} />
   if (event.kind === 'error') {
@@ -280,7 +304,7 @@ export function Transcript({
   const [historySeq, setHistorySeq] = useState<number | null>(null)
   const [seenSeq, setSeenSeq] = useState(0)
 
-  const { rows, results, subagentRows, abandoned, lastHold } = useMemo(() => buildTranscript(events), [events])
+  const { rows, results, subagentRows, abandoned, withdrawn, lastHold } = useMemo(() => buildTranscript(events), [events])
 
   const newest = events.at(-1)
   if (historySeq === null && newest) setHistorySeq(newest.seq === PENDING_SEQ ? 0 : newest.seq)
@@ -306,12 +330,14 @@ export function Transcript({
   const renderRow = (e: ChatEvent): ReactNode => {
     const group = e.kind === 'tool_use' && e.tool_id ? subagentRows.get(e.tool_id) : undefined
     const state = toolState(e)
+    const replaced = e.message_id !== undefined && withdrawn.has(e.message_id)
     return (
       <div
         key={e.seq}
         data-approval={e.seq === waiting?.seq ? '' : undefined}
         className={cn(
           group && 'space-y-1',
+          replaced && 'opacity-60',
           historySeq !== null && e.seq > historySeq && 'animate-in fade-in slide-in-from-bottom-1 duration-200 ease-out',
         )}
       >
@@ -320,6 +346,11 @@ export function Transcript({
             <Bot className="size-3" />
             Subagent
           </div>
+        )}
+        {replaced && (
+          <p className="mb-0.5 text-xs text-muted-foreground" title="A tool call in it may have run.">
+            Withdrawn: Claude Code replaced this message with a later one
+          </p>
         )}
         <EventRow
           event={e}
