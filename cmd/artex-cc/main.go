@@ -658,14 +658,20 @@ func cmdServe(args []string) {
 		slog.Warn("ARTEX_CREDENTIAL_KEY is not set; credentials will be stored in plaintext")
 	}
 
-	if err := s.BackfillCredentialDomains(ctx); err != nil {
-		slog.Error("failed to backfill credential domains", "err", err)
+	if err := s.RunBackfills(ctx); err != nil {
+		slog.Error("failed to update the stored data", "err", err)
 		os.Exit(1)
 	}
 
-	if err := s.BackfillAssetURLs(ctx); err != nil {
-		slog.Error("failed to backfill asset urls", "err", err)
+	setAside, err := s.CountSetAside(ctx)
+	if err != nil {
+		slog.Error("failed to count the set-aside assets", "err", err)
 		os.Exit(1)
+	}
+	if setAside.Entries > 0 {
+		slog.Warn("asset logins and details from before engagements had their own assets are set aside, as nothing says which engagement recorded them. "+
+			"They stay in the database until the last engagement they can belong to is deleted, but no tool, page or export shows them. The logins can include those that the engagements listed here recorded themselves",
+			"entries", setAside.Entries, "logins", setAside.Logins, "engagements", setAside.Engagements)
 	}
 
 	if v := os.Getenv("ARTEX_INTENT_LEASE"); v != "" {

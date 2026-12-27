@@ -54,14 +54,14 @@ func TestDeleteAssetsByHostMock_Trimming(t *testing.T) {
 
 func assetSelectColumns() []string {
 	return []string{
-		"id", "type", "company_id", "task_ids",
+		"id", "type", "company_id", "task_id",
 		"domain", "root_domain", "ip", "c_segment", "port",
 		"icp", "bound_domains",
 		"record_type", "record_value",
 		"bundle_id", "app_name", "category", "app_description", "app_icp",
 		"url", "service_type", "service_name",
 		"favicon_mmh3", "status_code", "content_length", "page_title",
-		"technologies", "method", "extra",
+		"technologies", "method", "extra", "auth",
 		"created_at", "last_seen", "updated_at",
 	}
 }
@@ -74,14 +74,14 @@ func TestListAssets_ByID(t *testing.T) {
 	mock.ExpectQuery("SELECT .+ FROM assets WHERE id = ").
 		WithArgs(int64(42), int64(0)).
 		WillReturnRows(sqlmock.NewRows(assetSelectColumns()).AddRow(
-			int64(42), "root_domain", nil, "{1}",
+			int64(42), "root_domain", nil, int64(1),
 			"example.com", "example.com", "", nil, nil,
 			"", "{}",
 			"", "{}",
 			"", "", "", "", "",
 			"", "", "",
 			"", nil, nil, "",
-			"{}", "", []byte("{}"),
+			"{}", "", []byte("{}"), "{}",
 			now, now, now,
 		))
 
@@ -108,14 +108,14 @@ func TestListAssets_ByIDs(t *testing.T) {
 	rows := sqlmock.NewRows(assetSelectColumns())
 	for _, id := range []int64{1, 2} {
 		rows.AddRow(
-			id, "ip", nil, "{1}",
+			id, "ip", nil, int64(1),
 			"", "", "10.0.0.1", nil, nil,
 			"", "{}",
 			"", "{}",
 			"", "", "", "", "",
 			"", "", "",
 			"", nil, nil, "",
-			"{}", "", []byte("{}"),
+			"{}", "", []byte("{}"), "{}",
 			now, now, now,
 		)
 	}
@@ -148,14 +148,14 @@ func TestListAssets_WithFilters(t *testing.T) {
 	mock.ExpectQuery("SELECT .+ FROM assets").
 		WithArgs("root_domain", int64(5), 50, 0).
 		WillReturnRows(sqlmock.NewRows(assetSelectColumns()).AddRow(
-			int64(10), "root_domain", nil, "{5}",
+			int64(10), "root_domain", nil, int64(5),
 			"test.com", "test.com", "", nil, nil,
 			"", "{}",
 			"", "{}",
 			"", "", "", "", "",
 			"", "", "",
 			"", nil, nil, "",
-			"{}", "", []byte("{}"),
+			"{}", "", []byte("{}"), "{}",
 			now, now, now,
 		))
 
@@ -176,6 +176,8 @@ func TestInsertAsset_RootDomain(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 
 	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id FROM tasks .+ FOR KEY SHARE").WithArgs(int64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
 	mock.ExpectQuery("INSERT INTO assets.*type.*root_domain").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(99)))
 	mock.ExpectCommit()
@@ -197,6 +199,8 @@ func TestInsertAsset_IP(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 
 	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id FROM tasks .+ FOR KEY SHARE").WithArgs(int64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
 	mock.ExpectQuery("INSERT INTO assets.*type.*ip").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(100)))
 	mock.ExpectCommit()
@@ -218,6 +222,8 @@ func TestInsertAsset_OtherServiceNoURL(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 
 	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id FROM tasks .+ FOR KEY SHARE").WithArgs(int64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
 	mock.ExpectQuery("INSERT INTO assets.*type.*service").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(101)))
 	mock.ExpectCommit()
@@ -240,6 +246,8 @@ func TestInsertAsset_Subdomain(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 
 	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id FROM tasks .+ FOR KEY SHARE").WithArgs(int64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
 	mock.ExpectExec("pg_advisory_xact_lock").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec("UPDATE assets SET record_type").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery("INSERT INTO assets.*type.*subdomain").
@@ -263,6 +271,8 @@ func TestInsertAsset_Endpoint(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 
 	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id FROM tasks .+ FOR KEY SHARE").WithArgs(int64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
 	mock.ExpectQuery("INSERT INTO assets.*type.*endpoint").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(103)))
 	mock.ExpectCommit()
@@ -285,6 +295,8 @@ func TestInsertAsset_App(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 
 	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id FROM tasks .+ FOR KEY SHARE").WithArgs(int64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
 	mock.ExpectQuery("INSERT INTO assets.*type.*app").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(104)))
 	mock.ExpectCommit()
@@ -307,6 +319,8 @@ func TestInsertAsset_UnknownType(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 
 	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id FROM tasks .+ FOR KEY SHARE").WithArgs(int64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
 	mock.ExpectRollback()
 
 	_, err := s.InsertAsset(ctx(), 1, tools.AssetInput{
@@ -322,6 +336,8 @@ func TestInsertAsset_OtherServiceMissing(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 
 	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id FROM tasks .+ FOR KEY SHARE").WithArgs(int64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
 	mock.ExpectRollback()
 
 	_, err := s.InsertAsset(ctx(), 1, tools.AssetInput{
@@ -337,6 +353,8 @@ func TestInsertAsset_OtherService(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 
 	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id FROM tasks .+ FOR KEY SHARE").WithArgs(int64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
 	mock.ExpectQuery("INSERT INTO assets").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(106)))
 	mock.ExpectCommit()
@@ -359,6 +377,8 @@ func TestInsertAsset_AppByName(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 
 	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id FROM tasks .+ FOR KEY SHARE").WithArgs(int64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
 	mock.ExpectQuery("INSERT INTO assets").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(107)))
 	mock.ExpectCommit()

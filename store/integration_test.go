@@ -1236,6 +1236,11 @@ func TestCoverageGapConditions(t *testing.T) {
 	s := testDB(t)
 	ctx := context.Background()
 	taskID, expID := testEngagement(t, s, "coverage-gap-conditions")
+	otherTask, otherExp := testEngagement(t, s, "coverage-gap-conditions-other")
+	other, err := s.InsertAsset(ctx, otherTask, tools.AssetInput{Type: "service", URL: fmt.Sprintf("https://free-%d.example/", taskID)})
+	if err != nil {
+		t.Fatal(err)
+	}
 	var assets []int64
 	for _, name := range []string{"free", "intent", "fact", "finding"} {
 		id, err := s.InsertAsset(ctx, taskID, tools.AssetInput{Type: "service", URL: fmt.Sprintf("https://%s-%d.example/", name, taskID)})
@@ -1279,6 +1284,10 @@ func TestCoverageGapConditions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	otherGaps, err := s.ListCoverageGaps(ctx, otherTask, otherExp)
+	if err != nil {
+		t.Fatal(err)
+	}
 	assetIDs := func(list []tools.Asset) (ids []int64) {
 		for _, a := range list {
 			ids = append(ids, a.ID)
@@ -1292,10 +1301,12 @@ func TestCoverageGapConditions(t *testing.T) {
 		return ids
 	}
 	for name, ids := range map[string][2][]int64{
-		"untargeted assets":   {assetIDs(gaps.UntargetedAssets), {assets[0], assets[2], assets[3]}},
-		"unresolved intents":  {nodeIDs(gaps.UnresolvedIntents), {high, low}},
-		"unproven goals":      {nodeIDs(gaps.UnprovenGoals), {unproven, reopened}},
-		"unenriched services": {assetIDs(gaps.UnenrichedServices), {assets[0], assets[1], assets[3]}},
+		"untargeted assets":                         {assetIDs(gaps.UntargetedAssets), {assets[0], assets[2], assets[3]}},
+		"unresolved intents":                        {nodeIDs(gaps.UnresolvedIntents), {high, low}},
+		"unproven goals":                            {nodeIDs(gaps.UnprovenGoals), {unproven, reopened}},
+		"unenriched services":                       {assetIDs(gaps.UnenrichedServices), {assets[0], assets[1], assets[3]}},
+		"untargeted assets of another engagement":   {assetIDs(otherGaps.UntargetedAssets), {other}},
+		"unenriched services of another engagement": {assetIDs(otherGaps.UnenrichedServices), {other}},
 	} {
 		if !slices.Equal(ids[0], ids[1]) {
 			t.Errorf("%s = %v, want %v", name, ids[0], ids[1])
@@ -1404,7 +1415,7 @@ func TestListAssetsFilter(t *testing.T) {
 	domain := fmt.Sprintf("filter-test-%d.com", os.Getpid())
 	id, _ := s.InsertAsset(ctx, taskID, tools.AssetInput{Type: "root_domain", Domain: domain})
 
-	byID, total, err := s.ListAssets(ctx, tools.AssetFilter{ID: id})
+	byID, total, err := s.ListAssets(ctx, tools.AssetFilter{TaskID: taskID, ID: id})
 	if err != nil {
 		t.Fatalf("ListAssets by ID: %v", err)
 	}
@@ -1412,7 +1423,7 @@ func TestListAssetsFilter(t *testing.T) {
 		t.Errorf("by ID: total=%d len=%d", total, len(byID))
 	}
 
-	byIDs, _, err := s.ListAssets(ctx, tools.AssetFilter{IDs: []int64{id}})
+	byIDs, _, err := s.ListAssets(ctx, tools.AssetFilter{TaskID: taskID, IDs: []int64{id}})
 	if err != nil {
 		t.Fatalf("ListAssets by IDs: %v", err)
 	}
@@ -1497,8 +1508,8 @@ func TestCountAssetsByTypeIsNotCapped(t *testing.T) {
 		t.Fatalf("CreateTask: %v", err)
 	}
 	if _, err := s.ExecContext(ctx, `
-		INSERT INTO assets (type, domain, root_domain, task_ids)
-		SELECT 'subdomain', 'h' || g || '.count-' || $1::bigint || '.example', 'count-' || $1::bigint || '.example', ARRAY[$1::bigint]
+		INSERT INTO assets (type, domain, root_domain, task_id)
+		SELECT 'subdomain', 'h' || g || '.count-' || $1::bigint || '.example', 'count-' || $1::bigint || '.example', $1::bigint
 		FROM generate_series(1, 1205) g`, task.ID); err != nil {
 		t.Fatalf("insert subdomains: %v", err)
 	}
