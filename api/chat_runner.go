@@ -815,13 +815,22 @@ func (r *Runner) beginTurn(id string) (*runningConv, error) {
 // undelivered says in the transcript that its last message did not reach
 // claude.
 func (r *Runner) undelivered(id string, err error) {
-	r.emit(id, ChatEvent{Kind: ChatKindError, IsError: true, Text: fmt.Sprintf("Claude did not get the message above: %v.", err)})
+	text := fmt.Sprintf("Claude did not get the message above: %v.", err)
+	if errors.Is(err, errSendStopped) {
+		text = "The conversation was stopped before Claude got the message above."
+	}
+	r.emit(id, ChatEvent{Kind: ChatKindError, IsError: true, Text: text})
 }
 
 // Stop is an operator's stop: it also calls off sends that have not reached
 // claude, cancels a scheduled resume and leaves the conversation idle, even
 // one the runner marked limited.
 func (r *Runner) Stop(id string) error {
+	// Before the sends are called off: a resume reads the stop mark first and
+	// this status second, so one that still saw the old status is called off.
+	if c, err := r.store.Get(id); err == nil && (c.Status == ChatStatusHeld || c.Status == ChatStatusLimited) {
+		r.forceIdle(id)
+	}
 	r.callOffSends(id)
 	r.CancelResume(id)
 	r.stopProcess(id)
@@ -979,7 +988,8 @@ func (r *Runner) handleLine(id string, rc *runningConv, line []byte) {
 	for _, ev := range parsed.events {
 		r.emit(id, ev)
 	}
-	if !rc.toolResulted.Load() && slices.ContainsFunc(parsed.events, func(ev ChatEvent) bool { return ev.Kind == ChatKindToolResult }) {
+	if slices.ContainsFunc(parsed.events, func(ev ChatEvent) bool { return ev.Kind == ChatKindToolResult }) {
+		r.madeProgress(id)
 		defer rc.toolResulted.Store(true)
 	}
 	if release != "" {
@@ -1054,7 +1064,7 @@ func (r *Runner) observe(id string, p parsedLine) (rateLimitChanged bool, releas
 		}
 		// Each turn opens with an init. A message sent during a turn gets one of
 		// its own, after the result that set the conversation idle.
-		if p.initModel && c.Status == ChatStatusIdle {
+		if p.initModel && (c.Status == ChatStatusIdle || c.Status == ChatStatusLimited) {
 			c.Status = ChatStatusRunning
 		}
 		res := p.result
@@ -1086,7 +1096,6 @@ func (r *Runner) observe(id string, p parsedLine) (rateLimitChanged bool, releas
 		if res.APIError == "usage_limit_reached" {
 			c.Status = ChatStatusLimited
 		}
-		status = c.Status
 		switch {
 		case (c.Status == ChatStatusLimited && beforeStatus != ChatStatusLimited) || h.ErrorResults == stuckErrorResults:
 			release = ReleaseStuck
@@ -1094,6 +1103,11 @@ func (r *Runner) observe(id string, p parsedLine) (rateLimitChanged bool, releas
 		case res.StopReason == refusalStop && h.BackgroundTasks == 0:
 			release = ReleaseRefused
 		}
+		if beforeStatus == ChatStatusHeld {
+			// A message sent during this turn waits for the operator's choice.
+			c.Status = ChatStatusHeld
+		}
+		status = c.Status
 	})
 	if err != nil {
 		if !errors.Is(err, ErrConversationNotFound) {
@@ -1128,7 +1142,9 @@ func (r *Runner) settle(id string) {
 }
 
 // SettleInterrupted settles the conversations a serve that crashed left
-// running and says so in their transcripts. Call it once this serve holds its
+// running and says so in their transcripts. It also drops a held message left
+// in a conversation that is not held, as earlier versions left it when the
+// operator sent another one. Call it once this serve holds its
 // listen address, so that one started by mistake does not touch those of the
 // serve already there.
 func (r *Runner) SettleInterrupted() {
@@ -1141,6 +1157,17 @@ func (r *Runner) SettleInterrupted() {
 		if c.Status == ChatStatusRunning {
 			r.settle(c.ID)
 			r.emit(c.ID, ChatEvent{Kind: ChatKindNotice, Text: interruptedNotice})
+		}
+		// The schedule of resumes does not outlive the process.
+		if c.Status == ChatStatusLimited && r.resumeAnnounced(c.ID) {
+			r.withdrawResume(c.ID, "ARTEX was restarted")
+		}
+		if c.Status != ChatStatusHeld && c.HeldMessage != "" {
+			if _, err := r.store.Update(c.ID, func(c *Conversation) { c.HeldMessage = "" }); err != nil {
+				slog.Warn("dropping a stale held message", "conversation", c.ID, "err", err)
+				continue
+			}
+			r.emit(c.ID, ChatEvent{Kind: ChatKindNotice, Text: heldDroppedNotice(c.HeldMessage)})
 		}
 	}
 }

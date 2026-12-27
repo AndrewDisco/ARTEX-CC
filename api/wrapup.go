@@ -20,14 +20,19 @@ type wrapupResponse struct {
 	// Decided is set when the operator already chose to wrap up this
 	// episode, so the web UI need not ask before sending.
 	Decided bool `json:"decided,omitempty"`
+	// HeldReleased has the held conversations a decision made in any of them
+	// releases, and HeldWaiting those that wait for their own.
+	HeldReleased []string `json:"held_released,omitempty"`
+	HeldWaiting  []string `json:"held_waiting,omitempty"`
 }
 
 func (a *API) newWrapupResponse(w *tools.Wrapup) wrapupResponse {
 	out := wrapupResponse{Wrapup: w, Automatic: tools.WrapupAutomatic}
 	if w.Active() {
-		out.Checklist = tools.WrapupChecklist
+		out.Checklist = w.Checklist()
 		if r, ok := a.runner.(*Runner); ok {
 			out.Decided = r.WrapupDecided()
+			out.HeldReleased, out.HeldWaiting = r.HeldByDecision()
 		}
 	}
 	return out
@@ -88,13 +93,14 @@ func (a *API) handleWrapupDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Decision string `json:"decision"`
+		Decision       string `json:"decision"`
+		ConversationID string `json:"conversation_id"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxWrapupBody)).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid body")
 		return
 	}
-	state, err := runner.DecideWrapup(r.Context(), body.Decision)
+	state, err := runner.DecideWrapup(r.Context(), body.Decision, body.ConversationID)
 	switch {
 	case errors.Is(err, tools.ErrInvalidWrapup):
 		writeError(w, http.StatusBadRequest, err.Error())

@@ -290,17 +290,29 @@ func (a *API) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 	if payload, err := json.Marshal(ev); err == nil {
 		a.hub.Publish(chatTopic(id), payload)
 	}
-	if rr != nil && rr.HoldBeforeSend(r.Context(), id, req.Message) {
+	if rr != nil && rr.HoldBeforeSend(r.Context(), ctx, id, req.Message) {
 		writeJSON(w, http.StatusAccepted, ev)
 		return
 	}
-	if err := a.runner.Send(id, req.Message); err != nil {
+	message := req.Message
+	if conv.Status == ChatStatusHeld && conv.HeldMessage != "" {
+		// Claude never got it, and the transcript has it before this one.
+		message = conv.HeldMessage + "\n\n" + message
+		if _, err := a.chat.Update(id, func(c *Conversation) { c.HeldMessage = "" }); err != nil {
+			writeChatError(w, err)
+			return
+		}
+	}
+	if err := a.runner.Send(id, message); err != nil {
 		status := http.StatusInternalServerError
 		if rr != nil {
 			if ctx.Err() != nil {
 				status, err = http.StatusConflict, errSendStopped
 			}
 			rr.undelivered(id, err)
+			if message != req.Message {
+				rr.emit(id, ChatEvent{Kind: ChatKindError, IsError: true, Text: heldDroppedNotice(conv.HeldMessage)})
+			}
 		}
 		writeError(w, status, err.Error())
 		return

@@ -554,7 +554,7 @@ func TestRunnerHoldsASessionStartingOverThreshold(t *testing.T) {
 		t.Errorf("a held conversation got %d wrap-up messages", n)
 	}
 
-	state, err := h.r.DecideWrapup(context.Background(), WrapupDecisionProceed)
+	state, err := h.r.DecideWrapup(context.Background(), WrapupDecisionProceed, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -586,7 +586,7 @@ func TestProceedResumesOnThePickedModelOrSaysItFailed(t *testing.T) {
 		}
 	}
 	hold("scan the held host")
-	if _, err := h.r.DecideWrapup(context.Background(), WrapupDecisionProceed); err != nil {
+	if _, err := h.r.DecideWrapup(context.Background(), WrapupDecisionProceed, id); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return h.linesContaining("scan the held host") == 1 })
@@ -599,7 +599,7 @@ func TestProceedResumesOnThePickedModelOrSaysItFailed(t *testing.T) {
 	if _, err := h.chat.Update(id, func(c *Conversation) { c.AccountID = "gone" }); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.r.DecideWrapup(context.Background(), WrapupDecisionProceed); err != nil {
+	if _, err := h.r.DecideWrapup(context.Background(), WrapupDecisionProceed, id); err != nil {
 		t.Fatal(err)
 	}
 	evs, _ := h.chat.Events(id, 0)
@@ -615,7 +615,7 @@ func TestRunnerWrapUpDecisionSendsTheChecklistOnce(t *testing.T) {
 	h.r.wrapupRateLimit(id, weekly(0.95, resets))
 	waitFor(t, func() bool { return h.status(t, id) == ChatStatusHeld })
 
-	if _, err := h.r.DecideWrapup(context.Background(), WrapupDecisionWrapup); err != nil {
+	if _, err := h.r.DecideWrapup(context.Background(), WrapupDecisionWrapup, ""); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return h.linesContaining("wrapping up") == 1 })
@@ -657,7 +657,7 @@ func TestRunnerDoesNotHoldMidSessionOrForAManualWrapup(t *testing.T) {
 	if s := h2.status(t, id2); s == ChatStatusHeld {
 		t.Error("held under a wrap-up asked for by hand")
 	}
-	if _, err := h2.r.DecideWrapup(context.Background(), WrapupDecisionProceed); !errors.Is(err, errWrapupByHand) {
+	if _, err := h2.r.DecideWrapup(context.Background(), WrapupDecisionProceed, ""); !errors.Is(err, errWrapupByHand) {
 		t.Errorf("proceed over a manual wrap-up: %v", err)
 	}
 }
@@ -680,10 +680,10 @@ func TestRunnerHoldsAMessageSentOverThreshold(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !h.r.HoldBeforeSend(context.Background(), conv.ID, "scan 10.0.20.0/24") {
+	if !h.r.HoldBeforeSend(context.Background(), context.Background(), conv.ID, "scan 10.0.20.0/24") {
 		t.Fatal("a message sent over an undecided threshold was not held")
 	}
-	h.r.HoldBeforeSend(context.Background(), conv.ID, "and report")
+	h.r.HoldBeforeSend(context.Background(), context.Background(), conv.ID, "and report")
 	c, _ := h.chat.Get(conv.ID)
 	if c.Status != ChatStatusHeld || c.HeldMessage != "scan 10.0.20.0/24\n\nand report" || holdEvent(t, h.chat, conv.ID) == nil {
 		t.Fatalf("held conversation = %+v", c)
@@ -692,7 +692,7 @@ func TestRunnerHoldsAMessageSentOverThreshold(t *testing.T) {
 		t.Fatalf("the held message reached claude %d times", n)
 	}
 
-	if _, err := h.r.DecideWrapup(context.Background(), WrapupDecisionProceed); err != nil {
+	if _, err := h.r.DecideWrapup(context.Background(), WrapupDecisionProceed, ""); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return h.linesContaining("scan 10.0.20.0") == 1 })
@@ -708,7 +708,7 @@ func TestRunnerHoldsAMessageSentOverThreshold(t *testing.T) {
 	if c, _ := h.chat.Get(conv.ID); c.HeldMessage != "" {
 		t.Errorf("held message kept after proceeding: %q", c.HeldMessage)
 	}
-	if h.r.HoldBeforeSend(context.Background(), conv.ID, "next") {
+	if h.r.HoldBeforeSend(context.Background(), context.Background(), conv.ID, "next") {
 		t.Error("held again after the operator proceeded")
 	}
 }
