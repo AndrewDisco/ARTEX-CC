@@ -58,12 +58,22 @@ func makeInsertAssets(store Store, taskID int64) Tool {
 					"page_title":     str("page <title> content (optional)"),
 					"favicon_mmh3":   str("favicon MMH3 hash (optional)"),
 					"technologies":   arr(map[string]any{"type": "string"}, "tech-stack list (optional)"),
-					"auth":           map[string]any{"type": "array", "description": "discovered logins (optional); list_assets shows them but cannot search them", "items": map[string]any{"type": "object"}},
-					"service_name":   str("service name, e.g. ssh/mysql/redis (required for non-HTTP service)"),
-					"service_ip":     str("optional enrichment IP"),
-					"port":           intp("port number (required for non-HTTP service)"),
-					"method":         str("HTTP method (required for endpoint)"),
-					"params":         map[string]any{"type": "array", "description": "request parameters (optional)", "items": map[string]any{"type": "object"}},
+					"software": map[string]any{
+						"type":        "object",
+						"description": "what a service runs, as version detection such as nmap -sV reports it (optional for service); replaces the stored one as a whole",
+						"properties": map[string]any{
+							"product":    str("product name, e.g. OpenSSH"),
+							"version":    str("version as reported, distribution suffix included, e.g. 8.2p1 Ubuntu 4ubuntu0.5"),
+							"extra_info": str("anything else reported, e.g. (Ubuntu) PHP/7.4.3"),
+							"cpe":        arr(map[string]any{"type": "string"}, "CPE names, e.g. cpe:/a:openbsd:openssh:8.2p1"),
+						},
+					},
+					"auth":         map[string]any{"type": "array", "description": "discovered logins (optional); list_assets shows them but cannot search them", "items": map[string]any{"type": "object"}},
+					"service_name": str("service name, e.g. ssh/mysql/redis (required for non-HTTP service)"),
+					"service_ip":   str("optional enrichment IP"),
+					"port":         intp("port number (required for non-HTTP service)"),
+					"method":       str("HTTP method (required for endpoint)"),
+					"params":       map[string]any{"type": "array", "description": "request parameters (optional)", "items": map[string]any{"type": "object"}},
 				}, "type"),
 			},
 		}, "assets"),
@@ -146,7 +156,9 @@ func makeListAssets(store Store, taskID int64) Tool {
 			"DSL: field=value fuzzy (ILIKE) | field==value exact | field!=value exclusion | numeric fields support > >= < <= | a bare word = full-text fuzzy; combine with AND/OR (AND binds tighter), parentheses for grouping.\n" +
 			"A filter may have at most 200 terms (comparisons and bare words) and 8192 bytes; split a longer list over several calls.\n" +
 			"When neither id nor ids is passed, dsl must be non-empty.\n" +
-			"Available fields: domain, root_domain, ip, url, page_title, icp, service_name, app_name, method, service_type, record_type, technology, port, status_code, company_id.",
+			"Available fields: domain, root_domain, ip, url, page_title, icp, service_name, app_name, method, service_type, record_type, technology, software (product, version and extra info), port, status_code, company_id.\n" +
+			"Match the parts of software separately, as in software=Apache AND software=2.4.49: nmap calls that product \"Apache httpd\", so software=\"Apache 2.4.49\" finds nothing. " +
+			"Only services whose software was recorded can match, so no match does not mean that a product is absent.",
 		ReadOnly: true,
 		Schema: obj(map[string]any{
 			"dsl":    str("DSL query expression (must be non-empty when id/ids are not passed)"),

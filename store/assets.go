@@ -248,6 +248,9 @@ func (s *Store) InsertAsset(ctx context.Context, taskID int64, item tools.AssetI
 			internal.IP = item.ServiceIP
 		}
 	}
+	if sw := item.Software.Clean(); sw != nil {
+		extra["software"] = sw
+	}
 	if item.Proto != "" {
 		extra["proto"] = item.Proto
 	}
