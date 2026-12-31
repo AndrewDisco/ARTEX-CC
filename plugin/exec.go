@@ -101,6 +101,12 @@ func Exec(ctx context.Context, path string, inv Invocation, timeout time.Duratio
 	if err := cmd.Start(); err != nil {
 		return Result{}, fmt.Errorf("plugin %s failed: %w", path, err)
 	}
+	// Wait closes stdout only once the read below is done, so a program that
+	// left the process group and still holds it would keep the call open.
+	stopClose := context.AfterFunc(ctx, func() {
+		time.AfterFunc(pipeWaitDelay, func() { _ = pipe.Close() })
+	})
+	defer stopClose()
 	stdout, readErr := io.ReadAll(io.LimitReader(pipe, MaxOutputBytes+1))
 	if len(stdout) > MaxOutputBytes {
 		cancel()

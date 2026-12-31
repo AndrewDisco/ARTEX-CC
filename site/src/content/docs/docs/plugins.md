@@ -157,6 +157,8 @@ When `isError` is `true`, ARTEX shows `content` and persists nothing.
 | Problem lines | 20 | Further skipped or failed items are summarized as `... and N more problems`. The counts on the summary line stay exact. |
 | `--manifest` | 10 seconds | The plugin and the programs it started are killed, and it is skipped with a warning. |
 
+A program that a plugin starts in a process group of its own, for example with `setsid` or with `timeout` without `--foreground`, is not killed at these limits. The call still ends, but the program keeps running.
+
 Plugins that wrap long scans should cap their own work (for example with a scanner's rate or time limit flags) and return partial results before the run time runs out. A plugin that can produce more than 500 items should return the most useful ones, or split the work across several calls.
 
 ## Example: an HTTP probe

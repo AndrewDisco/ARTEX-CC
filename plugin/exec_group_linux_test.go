@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 )
 
 // waitGone waits for the process whose pid is in pidFile to end. A zombie
@@ -36,6 +38,15 @@ func waitGone(t *testing.T, pidFile string) {
 			t.Fatalf("process %d outlived the plugin", pid)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// killPID kills the process whose pid is in pidFile, if there is one.
+func killPID(pidFile string) {
+	if b, err := os.ReadFile(pidFile); err == nil {
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
 	}
 }
 
@@ -100,11 +111,81 @@ wait
 	if elapsed := time.Since(start); elapsed > 10*time.Second {
 		t.Errorf("took %s with a 1s limit", elapsed)
 	}
-	if b, err := os.ReadFile(pidFile); err == nil {
-		if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
+	killPID(pidFile)
+}
+
+// Such a program may hold only stdout, which os/exec does not close by itself
+// while Exec still reads it.
+func TestExec_TimeoutWithProgramInOwnGroupHoldingStdout(t *testing.T) {
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "pid")
+	bin := writePlugin(t, dir, "scan", fmt.Sprintf(`#!/bin/sh
+setsid sh -c 'echo $$ > %s; exec sleep 20' 2>/dev/null </dev/null &
+wait
+`, pidFile))
+	t.Cleanup(func() { killPID(pidFile) })
+
+	start := time.Now()
+	_, err := Exec(context.Background(), bin, Invocation{Tool: "x", Input: json.RawMessage(`{}`)}, time.Second)
+	if err == nil {
+		t.Fatal("want an error at the time limit")
+	}
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Errorf("took %s with a 1s limit", elapsed)
+	}
+}
+
+// Ctrl-C does not reach a plugin in its own process group, so the end of the
+// context serve passes in has to stop it.
+func TestDiscoverAndRegister_EndOfContextStopsRunningPlugin(t *testing.T) {
+	dir := t.TempDir()
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	writePlugin(t, dir, "scan", fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "--manifest" ]; then
+  echo '{"name":"scan","tools":[{"name":"run","description":"d","schema":{"type":"object"}}]}'
+  exit 0
+fi
+sleep 20 &
+echo $! > %[1]s.tmp
+mv %[1]s.tmp %[1]s
+wait
+`, pidFile))
+	t.Cleanup(func() { killPID(pidFile) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	reg := tools.NewRegistry()
+	if err := DiscoverAndRegister(ctx, reg, dir, 30*time.Second, nil); err != nil {
+		t.Fatal(err)
+	}
+	tool, ok := reg.Lookup("scan_run")
+	if !ok {
+		t.Fatal("scan_run is not registered")
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := tool.Run(context.Background(), json.RawMessage(`{}`))
+		done <- err
+	}()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(pidFile); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the plugin did not start")
 		}
 	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("want an error for the stopped call")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the call went on after the context ended")
+	}
+	waitGone(t, pidFile)
 }
 
 // A result that is complete counts, also when a program the plugin left
